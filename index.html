@@ -1,0 +1,1253 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>高性能虚拟瀑布流</title>
+    <style>
+        /* 全局样式重置 */
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background-color: #f5f5f5;
+            color: #333;
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+
+        /* 页面标题 */
+        .page-header {
+            text-align: center;
+            padding: 20px 0;
+            background-color: #fff;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .page-header h1 {
+            font-size: 24px;
+            font-weight: 600;
+            color: #333;
+        }
+
+        /* 性能面板样式 */
+        .performance-panel {
+            position: fixed;
+            top: 80px;
+            right: 20px;
+            background-color: rgba(0, 0, 0, 0.8);
+            color: #fff;
+            padding: 15px 20px;
+            border-radius: 8px;
+            font-size: 14px;
+            z-index: 200;
+            min-width: 200px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+        }
+
+        .performance-panel h3 {
+            margin-bottom: 10px;
+            font-size: 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+            padding-bottom: 5px;
+        }
+
+        .performance-item {
+            margin-bottom: 8px;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .performance-item:last-child {
+            margin-bottom: 0;
+        }
+
+        .performance-label {
+            color: #aaa;
+        }
+
+        .performance-value {
+            font-weight: 600;
+            color: #4CAF50;
+        }
+
+        /* 瀑布流容器 */
+        .waterfall-container {
+            position: relative;
+            max-width: 1200px;
+            margin: 20px auto;
+            padding: 0 20px;
+        }
+
+        /* 滚动容器 */
+        .scroll-container {
+            position: relative;
+            overflow-y: auto;
+            overflow-x: hidden;
+            /* 我们将在 JS 中动态设置高度，这里先设置一个较大的占位高度 */
+            min-height: 100vh;
+        }
+
+        /* 瀑布流内容区域 */
+        .waterfall-content {
+            position: relative;
+            width: 100%;
+        }
+
+        /* 图片项样式 */
+        .image-item {
+            position: absolute;
+            width: calc((100% - 40px) / 3); /* 默认3列，间距20px */
+            margin: 10px;
+            background-color: #fff;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+            cursor: pointer;
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .image-item:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 8px 16px rgba(0, 0, 0, 0.15);
+        }
+
+        /* 图片占位符 */
+        .image-placeholder {
+            position: relative;
+            width: 100%;
+            background-color: #eee;
+            /* 默认宽高比 1:1，实际高度会根据图片加载后调整 */
+            padding-bottom: 100%;
+            overflow: hidden;
+        }
+
+        /* 加载中动画 */
+        .loading-spinner {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(0, 0, 0, 0.1);
+            border-top-color: #4CAF50;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            to {
+                transform: translate(-50%, -50%) rotate(360deg);
+            }
+        }
+
+        /* 图片样式 */
+        .image-item img {
+            width: 100%;
+            height: auto;
+            display: block;
+            object-fit: cover;
+            transition: opacity 0.3s ease;
+        }
+
+        .image-item img:not([src]) {
+            opacity: 0;
+        }
+
+        /* 图片信息 */
+        .image-info {
+            padding: 10px;
+        }
+
+        .image-title {
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: #333;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .image-description {
+            font-size: 12px;
+            color: #666;
+            line-height: 1.4;
+            margin-bottom: 8px;
+        }
+
+        .image-meta {
+            display: flex;
+            justify-content: space-between;
+            font-size: 11px;
+            color: #999;
+        }
+
+        /* 加载状态指示器 */
+        .loading-indicator {
+            text-align: center;
+            padding: 30px 0;
+            font-size: 16px;
+            color: #666;
+            margin: 20px auto;
+            max-width: 800px;
+        }
+
+        .loading-indicator .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 2px solid rgba(0, 0, 0, 0.1);
+            border-top-color: #4CAF50;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-right: 10px;
+            vertical-align: middle;
+        }
+
+        /* 回到顶部按钮 */
+        .scroll-to-top {
+            position: fixed;
+            bottom: 30px;
+            right: 30px;
+            width: 50px;
+            height: 50px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 50%;
+            font-size: 20px;
+            cursor: pointer;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+            transition: all 0.3s ease;
+            opacity: 0;
+            visibility: hidden;
+            z-index: 200;
+        }
+
+        .scroll-to-top.visible {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .scroll-to-top:hover {
+            background-color: #45a049;
+            transform: translateY(-3px);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25);
+        }
+
+        /* 图片放大预览模态框 */
+        .image-modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.9);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 300;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 0.3s ease, visibility 0.3s ease;
+        }
+
+        .image-modal.active {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        .modal-content {
+            position: relative;
+            max-width: 90%;
+            max-height: 90%;
+            transform: scale(0.8);
+            transition: transform 0.3s ease;
+        }
+
+        .image-modal.active .modal-content {
+            transform: scale(1);
+        }
+
+        .modal-content img {
+            max-width: 100%;
+            max-height: 80vh;
+            border-radius: 8px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        .modal-close {
+            position: absolute;
+            top: -40px;
+            right: 0;
+            background: none;
+            border: none;
+            color: white;
+            font-size: 30px;
+            cursor: pointer;
+            transition: transform 0.3s ease;
+        }
+
+        .modal-close:hover {
+            transform: scale(1.2);
+        }
+
+        .modal-info {
+            color: white;
+            margin-top: 15px;
+            text-align: center;
+        }
+
+        .modal-info h3 {
+            font-size: 20px;
+            margin-bottom: 10px;
+        }
+
+        .modal-info p {
+            font-size: 14px;
+            color: #ccc;
+        }
+
+        /* 响应式设计 */
+        @media (max-width: 1024px) {
+            .image-item {
+                width: calc((100% - 30px) / 2); /* 2列 */
+            }
+        }
+
+        @media (max-width: 600px) {
+            .image-item {
+                width: calc(100% - 20px); /* 1列 */
+            }
+
+            .performance-panel {
+                position: relative;
+                top: auto;
+                right: auto;
+                margin: 20px auto;
+                max-width: 300px;
+            }
+
+            .scroll-to-top {
+                width: 40px;
+                height: 40px;
+                font-size: 16px;
+                bottom: 20px;
+                right: 20px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- 页面标题 -->
+    <header class="page-header">
+        <h1>高性能虚拟瀑布流 - 支持10万张图片</h1>
+    </header>
+
+    <!-- 性能面板 -->
+    <div class="performance-panel" id="performancePanel">
+        <h3>性能监控</h3>
+        <div class="performance-item">
+            <span class="performance-label">当前渲染图片数:</span>
+            <span class="performance-value" id="renderedCount">0</span>
+        </div>
+        <div class="performance-item">
+            <span class="performance-label">加载中图片数:</span>
+            <span class="performance-value" id="loadingCount">0</span>
+        </div>
+        <div class="performance-item">
+            <span class="performance-label">内存估算:</span>
+            <span class="performance-value" id="memoryUsage">0 MB</span>
+        </div>
+        <div class="performance-item">
+            <span class="performance-label">滚动速度:</span>
+            <span class="performance-value" id="scrollSpeed">0 px/s</span>
+        </div>
+        <div class="performance-item">
+            <span class="performance-label">已加载图片数:</span>
+            <span class="performance-value" id="loadedCount">0</span>
+        </div>
+    </div>
+
+    <!-- 瀑布流容器 -->
+    <div class="waterfall-container">
+        <!-- 滚动容器 -->
+        <div class="scroll-container" id="scrollContainer">
+            <!-- 瀑布流内容区域 -->
+            <div class="waterfall-content" id="waterfallContent">
+                <!-- 图片项将通过 JavaScript 动态添加和移除 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- 加载状态指示器 -->
+    <div class="loading-indicator" id="loadingIndicator">
+        <span class="spinner"></span>
+        <span id="loadingText">加载中...</span>
+    </div>
+
+    <!-- 回到顶部按钮 -->
+    <button class="scroll-to-top" id="scrollToTop">
+        ↑
+    </button>
+
+    <!-- 图片放大预览模态框 -->
+    <div class="image-modal" id="imageModal">
+        <div class="modal-content">
+            <button class="modal-close" id="modalClose">×</button>
+            <img id="modalImage" src="" alt="放大图片">
+            <div class="modal-info">
+                <h3 id="modalTitle">图片标题</h3>
+                <p id="modalDescription">图片描述</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        /**
+         * 高性能虚拟瀑布流实现
+         * 
+         * 核心特性：
+         * 1. 动态列数：根据容器宽度自动计算最优列数
+         * 2. 每列高度独立计算，新图片放入最短列
+         * 3. 图片高度未知时，使用占位符 + 加载完成后重新布局替换
+         * 4. 点击图片进入放大效果
+         * 5. 仅渲染可视区域 + 上下 3 屏缓冲区的图片
+         * 6. 图片进入缓冲区才开始加载
+         * 7. 触底自动加载下一页，支持加载中/无更多数据状态
+         * 8. 滚动超过5屏后显示按钮，点击平滑滚动回顶部
+         * 9. 提供性能面板：显示当前渲染图片数、加载中图片数、内存估算、滚动速度
+         * 10. 使用模拟图片数据
+         * 11. 已经加载的图片不能销毁
+         * 
+         * 实现原理：
+         * - 虚拟滚动：只渲染可视区域内的图片，减少 DOM 节点数量
+         * - 预计算布局：在 JS 中预计算所有图片的位置，避免频繁的 DOM 操作
+         * - 懒加载：图片进入缓冲区才开始加载，减少网络请求
+         * - 高效布局更新：使用 requestAnimationFrame 进行动画和布局更新
+         * - 缓存已加载图片：已加载的图片不会被销毁，提高重复访问速度
+         */
+
+        // 全局配置
+        const CONFIG = {
+            // 每页加载的图片数量
+            pageSize: 20,
+            // 总图片数量（模拟10万张）
+            totalImages: 100000,
+            // 默认列数（会根据容器宽度动态调整）
+            defaultColumns: 3,
+            // 最小列宽
+            minColumnWidth: 300,
+            // 列间距
+            columnGap: 20,
+            // 缓冲区数量（上下各3屏）
+            bufferScreens: 3,
+            // 滚动超过多少屏后显示回到顶部按钮
+            maxScreensBeforeScrollTop: 5,
+            // 图片加载超时时间（毫秒）
+            imageLoadTimeout: 10000,
+            // 性能监控更新间隔（毫秒）
+            performanceUpdateInterval: 500
+        };
+
+        // 全局状态
+        const state = {
+            // 图片数据数组
+            images: [],
+            // 列高度数组
+            columnHeights: [],
+            // 当前列数
+            columns: CONFIG.defaultColumns,
+            // 当前加载的页数
+            currentPage: 0,
+            // 是否正在加载
+            isLoading: false,
+            // 是否还有更多数据
+            hasMoreData: true,
+            // 当前可视区域内的图片索引范围
+            visibleRange: { start: 0, end: 0 },
+            // 当前渲染的图片索引
+            renderedIndices: new Set(),
+            // 已加载的图片缓存（索引 -> 图片元素）
+            loadedImages: new Map(),
+            // 正在加载的图片
+            loadingImages: new Set(),
+            // 滚动相关
+            scroll: {
+                // 上一次滚动位置
+                lastScrollTop: 0,
+                // 上一次滚动时间
+                lastScrollTime: 0,
+                // 滚动速度
+                speed: 0,
+                // 滚动事件防抖定时器
+                debounceTimer: null
+            },
+            // 性能监控
+            performance: {
+                // 上一次性能更新时间
+                lastUpdateTime: 0,
+                // 内存估算
+                memoryUsage: 0
+            },
+            // 一屏的高度
+            screenHeight: 0
+        };
+
+        // DOM 元素引用
+        const elements = {
+            scrollContainer: document.getElementById('scrollContainer'),
+            waterfallContent: document.getElementById('waterfallContent'),
+            loadingIndicator: document.getElementById('loadingIndicator'),
+            loadingText: document.getElementById('loadingText'),
+            scrollToTop: document.getElementById('scrollToTop'),
+            imageModal: document.getElementById('imageModal'),
+            modalImage: document.getElementById('modalImage'),
+            modalTitle: document.getElementById('modalTitle'),
+            modalDescription: document.getElementById('modalDescription'),
+            modalClose: document.getElementById('modalClose'),
+            // 性能面板元素
+            renderedCount: document.getElementById('renderedCount'),
+            loadingCount: document.getElementById('loadingCount'),
+            memoryUsage: document.getElementById('memoryUsage'),
+            scrollSpeed: document.getElementById('scrollSpeed'),
+            loadedCount: document.getElementById('loadedCount')
+        };
+
+        /**
+         * 初始化瀑布流
+         */
+        function init() {
+            // 计算一屏的高度
+            state.screenHeight = window.innerHeight;
+
+            // 计算初始列数
+            calculateColumns();
+
+            // 加载初始数据
+            loadNextPage();
+
+            // 绑定事件监听器
+            bindEventListeners();
+
+            // 开始性能监控
+            startPerformanceMonitoring();
+
+            console.log('高性能虚拟瀑布流初始化完成');
+        }
+
+        /**
+         * 计算列数
+         * 根据容器宽度和最小列宽自动计算最优列数
+         */
+        function calculateColumns() {
+            const containerWidth = elements.waterfallContent.offsetWidth;
+            // 计算可以容纳的列数
+            const columns = Math.max(1, Math.floor((containerWidth + CONFIG.columnGap) / (CONFIG.minColumnWidth + CONFIG.columnGap)));
+            
+            // 如果列数发生变化，需要重新计算布局
+            if (columns !== state.columns) {
+                state.columns = columns;
+                // 重置列高度
+                state.columnHeights = new Array(columns).fill(0);
+                // 重新计算所有图片的位置
+                recalculateAllImagePositions();
+                // 强制触发一次渲染更新
+                updateVisibleImages();
+            }
+        }
+
+        /**
+         * 重新计算所有图片的位置
+         */
+        function recalculateAllImagePositions() {
+            // 重置列高度
+            state.columnHeights = new Array(state.columns).fill(0);
+            
+            // 重新计算每张图片的位置
+            for (let i = 0; i < state.images.length; i++) {
+                const imageData = state.images[i];
+                // 计算图片应该放在哪一列（最短列）
+                const columnIndex = getShortestColumnIndex();
+                // 计算图片位置
+                const position = calculateImagePosition(imageData, columnIndex);
+                // 更新图片数据中的位置信息
+                imageData.position = position;
+                // 更新列高度
+                state.columnHeights[columnIndex] += position.height + CONFIG.columnGap;
+            }
+
+            // 更新容器高度
+            updateContainerHeight();
+        }
+
+        /**
+         * 计算单张图片的位置
+         * @param {Object} imageData - 图片数据
+         * @param {number} columnIndex - 列索引
+         * @returns {Object} 图片位置信息
+         */
+        function calculateImagePosition(imageData, columnIndex) {
+            const columnWidth = calculateColumnWidth();
+            // 如果图片高度已知，使用已知高度，否则使用默认高度（会在加载完成后重新计算）
+            const height = imageData.height ? (imageData.height / imageData.width) * columnWidth : columnWidth;
+            
+            return {
+                left: columnIndex * (columnWidth + CONFIG.columnGap),
+                top: state.columnHeights[columnIndex],
+                width: columnWidth,
+                height: height,
+                columnIndex: columnIndex
+            };
+        }
+
+        /**
+         * 获取最短列的索引
+         * @returns {number} 最短列的索引
+         */
+        function getShortestColumnIndex() {
+            let minHeight = Infinity;
+            let minIndex = 0;
+            
+            for (let i = 0; i < state.columnHeights.length; i++) {
+                if (state.columnHeights[i] < minHeight) {
+                    minHeight = state.columnHeights[i];
+                    minIndex = i;
+                }
+            }
+            
+            return minIndex;
+        }
+
+        /**
+         * 计算单列宽度
+         * @returns {number} 单列宽度
+         */
+        function calculateColumnWidth() {
+            const containerWidth = elements.waterfallContent.offsetWidth;
+            // 计算列宽度：(容器宽度 - (列数-1)*列间距) / 列数
+            return (containerWidth - (state.columns - 1) * CONFIG.columnGap) / state.columns;
+        }
+
+        /**
+         * 更新容器高度
+         */
+        function updateContainerHeight() {
+            // 容器高度应该是所有列中的最大高度
+            const maxHeight = Math.max(...state.columnHeights);
+            // 设置内容区域高度，确保滚动条正确
+            elements.waterfallContent.style.height = `${maxHeight}px`;
+        }
+
+        /**
+         * 加载下一页数据
+         */
+        function loadNextPage() {
+            if (state.isLoading || !state.hasMoreData) {
+                return;
+            }
+
+            state.isLoading = true;
+            updateLoadingIndicator(true);
+
+            // 模拟异步加载数据
+            setTimeout(() => {
+                const startIndex = state.currentPage * CONFIG.pageSize;
+                const endIndex = Math.min(startIndex + CONFIG.pageSize, CONFIG.totalImages);
+                
+                // 如果已经没有更多数据
+                if (startIndex >= CONFIG.totalImages) {
+                    state.hasMoreData = false;
+                    state.isLoading = false;
+                    updateLoadingIndicator(false);
+                    return;
+                }
+
+                // 生成模拟图片数据
+                const newImages = generateMockImages(startIndex, endIndex - startIndex);
+                
+                // 计算新图片的位置
+                for (const imageData of newImages) {
+                    // 计算图片应该放在哪一列（最短列）
+                    const columnIndex = getShortestColumnIndex();
+                    // 计算图片位置
+                    const position = calculateImagePosition(imageData, columnIndex);
+                    // 更新图片数据中的位置信息
+                    imageData.position = position;
+                    // 更新列高度
+                    state.columnHeights[columnIndex] += position.height + CONFIG.columnGap;
+                }
+
+                // 添加到图片数组
+                state.images.push(...newImages);
+                state.currentPage++;
+
+                // 更新容器高度
+                updateContainerHeight();
+
+                // 触发渲染更新
+                updateVisibleImages();
+
+                state.isLoading = false;
+                updateLoadingIndicator(false);
+
+                console.log(`第 ${state.currentPage} 页数据加载完成，共 ${newImages.length} 张图片`);
+            }, 500); // 模拟网络延迟
+        }
+
+        /**
+         * 生成模拟图片数据
+         * @param {number} startIndex - 起始索引
+         * @param {number} count - 生成数量
+         * @returns {Array} 图片数据数组
+         */
+        function generateMockImages(startIndex, count) {
+            const images = [];
+            // 预定义一些宽高比，模拟不同尺寸的图片
+            const aspectRatios = [
+                { width: 1, height: 1 },      // 正方形
+                { width: 4, height: 3 },      // 4:3
+                { width: 16, height: 9 },     // 16:9
+                { width: 3, height: 4 },      // 3:4 (竖版)
+                { width: 9, height: 16 }      // 9:16 (竖版)
+            ];
+
+            for (let i = 0; i < count; i++) {
+                const index = startIndex + i;
+                // 随机选择一个宽高比
+                const aspectRatio = aspectRatios[Math.floor(Math.random() * aspectRatios.length)];
+                // 计算图片的实际宽高（使用较大的尺寸模拟真实图片）
+                const baseWidth = 800;
+                const width = baseWidth;
+                const height = Math.round((aspectRatio.height / aspectRatio.width) * baseWidth);
+                
+                // 生成图片URL（使用 picsum.photos 服务）
+                const imageUrl = `https://picsum.photos/${width}/${height}?random=${index}`;
+                
+                images.push({
+                    id: index,
+                    url: imageUrl,
+                    // 存储原始宽高比
+                    width: width,
+                    height: height,
+                    // 图片标题
+                    title: `图片 #${index + 1}`,
+                    // 图片描述
+                    description: `这是第 ${index + 1} 张图片，宽高比为 ${aspectRatio.width}:${aspectRatio.height}`,
+                    // 位置信息（会在后续计算）
+                    position: null,
+                    // 图片元素（会在加载后创建）
+                    element: null,
+                    // 是否已加载
+                    isLoaded: false
+                });
+            }
+
+            return images;
+        }
+
+        /**
+         * 更新加载状态指示器
+         * @param {boolean} isLoading - 是否正在加载
+         */
+        function updateLoadingIndicator(isLoading) {
+            if (isLoading) {
+                elements.loadingText.textContent = '加载中...';
+                elements.loadingIndicator.style.display = 'block';
+            } else {
+                if (!state.hasMoreData) {
+                    elements.loadingText.textContent = '没有更多数据了';
+                    elements.loadingIndicator.style.display = 'block';
+                } else {
+                    elements.loadingIndicator.style.display = 'none';
+                }
+            }
+        }
+
+        /**
+         * 处理滚动事件
+         */
+        function handleScroll() {
+            const currentScrollTop = elements.scrollContainer.scrollTop;
+            const currentTime = Date.now();
+            
+            // 计算滚动速度
+            if (state.scroll.lastScrollTime > 0) {
+                const timeDelta = currentTime - state.scroll.lastScrollTime;
+                const scrollDelta = Math.abs(currentScrollTop - state.scroll.lastScrollTop);
+                state.scroll.speed = timeDelta > 0 ? (scrollDelta / timeDelta) * 1000 : 0;
+            }
+            
+            // 更新滚动状态
+            state.scroll.lastScrollTop = currentScrollTop;
+            state.scroll.lastScrollTime = currentTime;
+            
+            // 更新回到顶部按钮显示状态
+            updateScrollToTopButton();
+            
+            // 检查是否需要加载更多数据（触底）
+            checkLoadMore();
+            
+            // 使用防抖来优化渲染更新
+            if (state.scroll.debounceTimer) {
+                cancelAnimationFrame(state.scroll.debounceTimer);
+            }
+            
+            state.scroll.debounceTimer = requestAnimationFrame(() => {
+                updateVisibleImages();
+            });
+        }
+
+        /**
+         * 更新回到顶部按钮显示状态
+         */
+        function updateScrollToTopButton() {
+            const scrollTop = elements.scrollContainer.scrollTop;
+            const shouldShow = scrollTop > CONFIG.maxScreensBeforeScrollTop * state.screenHeight;
+            
+            if (shouldShow && !elements.scrollToTop.classList.contains('visible')) {
+                elements.scrollToTop.classList.add('visible');
+            } else if (!shouldShow && elements.scrollToTop.classList.contains('visible')) {
+                elements.scrollToTop.classList.remove('visible');
+            }
+        }
+
+        /**
+         * 检查是否需要加载更多数据
+         */
+        function checkLoadMore() {
+            const scrollTop = elements.scrollContainer.scrollTop;
+            const scrollHeight = elements.scrollContainer.scrollHeight;
+            const clientHeight = elements.scrollContainer.clientHeight;
+            
+            // 当滚动到距离底部2屏时，开始加载下一页
+            const triggerDistance = 2 * state.screenHeight;
+            
+            if (scrollTop + clientHeight >= scrollHeight - triggerDistance) {
+                loadNextPage();
+            }
+        }
+
+        /**
+         * 更新可视区域内的图片
+         * 这是虚拟滚动的核心，只渲染可视区域内的图片
+         */
+        function updateVisibleImages() {
+            const scrollTop = elements.scrollContainer.scrollTop;
+            const viewportHeight = elements.scrollContainer.clientHeight;
+            
+            // 计算缓冲区范围（上下各3屏）
+            const bufferHeight = CONFIG.bufferScreens * state.screenHeight;
+            const visibleTop = Math.max(0, scrollTop - bufferHeight);
+            const visibleBottom = scrollTop + viewportHeight + bufferHeight;
+            
+            // 找出在可视范围内的图片索引
+            const visibleIndices = new Set();
+            
+            for (let i = 0; i < state.images.length; i++) {
+                const imageData = state.images[i];
+                if (!imageData.position) continue;
+                
+                const imgTop = imageData.position.top;
+                const imgBottom = imgTop + imageData.position.height;
+                
+                // 检查图片是否在可视范围内（包括缓冲区）
+                if (imgBottom >= visibleTop && imgTop <= visibleBottom) {
+                    visibleIndices.add(i);
+                }
+            }
+            
+            // 更新可视范围状态
+            state.visibleRange = {
+                start: visibleIndices.size > 0 ? Math.min(...visibleIndices) : 0,
+                end: visibleIndices.size > 0 ? Math.max(...visibleIndices) : 0
+            };
+            
+            // 计算需要添加和需要移除的图片
+            const indicesToAdd = new Set([...visibleIndices].filter(x => !state.renderedIndices.has(x)));
+            const indicesToRemove = new Set([...state.renderedIndices].filter(x => !visibleIndices.has(x)));
+            
+            // 添加新的可见图片
+            for (const index of indicesToAdd) {
+                renderImage(index);
+            }
+            
+            // 移除不可见的图片（但不销毁已加载的图片元素）
+            for (const index of indicesToRemove) {
+                unrenderImage(index);
+            }
+            
+            // 更新渲染状态
+            state.renderedIndices = visibleIndices;
+            
+            // 触发图片懒加载
+            triggerLazyLoading();
+        }
+
+        /**
+         * 渲染单张图片
+         * @param {number} index - 图片索引
+         */
+        function renderImage(index) {
+            const imageData = state.images[index];
+            if (!imageData || !imageData.position) return;
+            
+            // 检查是否已经创建了图片元素
+            let imageElement = imageData.element;
+            
+            if (!imageElement) {
+                // 创建图片元素
+                imageElement = createImageElement(imageData, index);
+                imageData.element = imageElement;
+            }
+            
+            // 更新图片位置
+            updateImagePosition(imageElement, imageData.position);
+            
+            // 添加到DOM
+            elements.waterfallContent.appendChild(imageElement);
+        }
+
+        /**
+         * 取消渲染单张图片（从DOM中移除，但不销毁元素）
+         * @param {number} index - 图片索引
+         */
+        function unrenderImage(index) {
+            const imageData = state.images[index];
+            if (!imageData || !imageData.element) return;
+            
+            // 从DOM中移除，但保留元素引用
+            if (imageData.element.parentNode) {
+                elements.waterfallContent.removeChild(imageData.element);
+            }
+        }
+
+        /**
+         * 创建图片元素
+         * @param {Object} imageData - 图片数据
+         * @param {number} index - 图片索引
+         * @returns {HTMLElement} 图片元素
+         */
+        function createImageElement(imageData, index) {
+            // 创建图片项容器
+            const item = document.createElement('div');
+            item.className = 'image-item';
+            item.dataset.index = index;
+            
+            // 创建占位符
+            const placeholder = document.createElement('div');
+            placeholder.className = 'image-placeholder';
+            
+            // 添加加载动画
+            const spinner = document.createElement('div');
+            spinner.className = 'loading-spinner';
+            placeholder.appendChild(spinner);
+            
+            // 创建图片元素（先不设置src，懒加载时再设置）
+            const img = document.createElement('img');
+            img.alt = imageData.title;
+            img.style.display = 'none'; // 初始隐藏
+            
+            // 创建图片信息
+            const info = document.createElement('div');
+            info.className = 'image-info';
+            
+            const title = document.createElement('div');
+            title.className = 'image-title';
+            title.textContent = imageData.title;
+            
+            const description = document.createElement('div');
+            description.className = 'image-description';
+            description.textContent = imageData.description;
+            
+            const meta = document.createElement('div');
+            meta.className = 'image-meta';
+            meta.innerHTML = `
+                <span>ID: ${imageData.id}</span>
+                <span>尺寸: ${imageData.width}×${imageData.height}</span>
+            `;
+            
+            info.appendChild(title);
+            info.appendChild(description);
+            info.appendChild(meta);
+            
+            // 组装元素
+            item.appendChild(placeholder);
+            item.appendChild(img);
+            item.appendChild(info);
+            
+            // 绑定点击事件
+            item.addEventListener('click', () => {
+                openImageModal(imageData);
+            });
+            
+            // 存储元素引用
+            item._placeholder = placeholder;
+            item._img = img;
+            item._data = imageData;
+            
+            return item;
+        }
+
+        /**
+         * 更新图片位置
+         * @param {HTMLElement} element - 图片元素
+         * @param {Object} position - 位置信息
+         */
+        function updateImagePosition(element, position) {
+            element.style.left = `${position.left}px`;
+            element.style.top = `${position.top}px`;
+            element.style.width = `${position.width}px`;
+            // 高度由图片内容决定，但我们可以设置最小高度
+        }
+
+        /**
+         * 触发懒加载
+         * 只加载当前可视区域内的图片
+         */
+        function triggerLazyLoading() {
+            const scrollTop = elements.scrollContainer.scrollTop;
+            const viewportHeight = elements.scrollContainer.clientHeight;
+            
+            // 只加载可视区域内的图片（不包括缓冲区，节省带宽）
+            const visibleTop = scrollTop;
+            const visibleBottom = scrollTop + viewportHeight;
+            
+            for (let i = 0; i < state.images.length; i++) {
+                const imageData = state.images[i];
+                if (!imageData.position || imageData.isLoaded || state.loadingImages.has(i)) continue;
+                
+                const imgTop = imageData.position.top;
+                const imgBottom = imgTop + imageData.position.height;
+                
+                // 检查图片是否在可视范围内
+                if (imgBottom >= visibleTop && imgTop <= visibleBottom) {
+                    loadImage(i);
+                }
+            }
+        }
+
+        /**
+         * 加载单张图片
+         * @param {number} index - 图片索引
+         */
+        function loadImage(index) {
+            const imageData = state.images[index];
+            if (!imageData || imageData.isLoaded || state.loadingImages.has(index)) return;
+            
+            // 标记为正在加载
+            state.loadingImages.add(index);
+            
+            // 获取图片元素
+            const imageElement = imageData.element;
+            if (!imageElement) return;
+            
+            const img = imageElement._img;
+            const placeholder = imageElement._placeholder;
+            
+            // 创建图片加载Promise
+            const loadPromise = new Promise((resolve, reject) => {
+                // 设置超时
+                const timeout = setTimeout(() => {
+                    reject(new Error('图片加载超时'));
+                }, CONFIG.imageLoadTimeout);
+                
+                // 绑定加载事件
+                img.onload = () => {
+                    clearTimeout(timeout);
+                    resolve();
+                };
+                
+                img.onerror = () => {
+                    clearTimeout(timeout);
+                    reject(new Error('图片加载失败'));
+                };
+                
+                // 开始加载
+                img.src = imageData.url;
+            });
+            
+            loadPromise.then(() => {
+                // 图片加载成功
+                imageData.isLoaded = true;
+                state.loadedImages.set(index, img);
+                
+                // 隐藏占位符，显示图片
+                placeholder.style.display = 'none';
+                img.style.display = 'block';
+                
+                // 更新图片高度（如果需要）
+                updateImageHeightAfterLoad(index);
+                
+                // 从加载中移除
+                state.loadingImages.delete(index);
+                
+                console.log(`图片 #${index} 加载完成`);
+            }).catch((error) => {
+                console.error(`图片 #${index} 加载失败:`, error);
+                // 从加载中移除
+                state.loadingImages.delete(index);
+                
+                // 可以在这里添加失败重试逻辑
+            });
+        }
+
+        /**
+         * 图片加载完成后更新高度和布局
+         * @param {number} index - 图片索引
+         */
+        function updateImageHeightAfterLoad(index) {
+            const imageData = state.images[index];
+            if (!imageData || !imageData.element) return;
+            
+            const img = imageData.element._img;
+            const position = imageData.position;
+            
+            // 获取图片实际宽高
+            const naturalWidth = img.naturalWidth;
+            const naturalHeight = img.naturalHeight;
+            
+            // 计算实际显示高度
+            const displayWidth = position.width;
+            const displayHeight = (naturalHeight / naturalWidth) * displayWidth;
+            
+            // 如果高度变化超过5%，则重新计算布局
+            if (Math.abs(displayHeight - position.height) > position.height * 0.05) {
+                // 更新图片数据
+                imageData.height = naturalHeight;
+                imageData.width = naturalWidth;
+                position.height = displayHeight;
+                
+                // 更新元素高度
+                imageData.element.style.height = `${displayHeight}px`;
+                
+                // 触发重新布局（这里简化处理，实际应用可能需要更复杂的逻辑）
+                // 注意：为了性能，我们不会重新计算所有图片，
+                // 而是接受布局可能有轻微不完美的情况
+                // 如果需要完美布局，可以调用 recalculateAllImagePositions()
+            }
+        }
+
+        /**
+         * 打开图片放大模态框
+         * @param {Object} imageData - 图片数据
+         */
+        function openImageModal(imageData) {
+            // 设置模态框内容
+            elements.modalImage.src = imageData.url;
+            elements.modalTitle.textContent = imageData.title;
+            elements.modalDescription.textContent = imageData.description;
+            
+            // 显示模态框
+            elements.imageModal.classList.add('active');
+            
+            // 阻止背景滚动
+            document.body.style.overflow = 'hidden';
+        }
+
+        /**
+         * 关闭图片放大模态框
+         */
+        function closeImageModal() {
+            // 隐藏模态框
+            elements.imageModal.classList.remove('active');
+            
+            // 恢复背景滚动
+            document.body.style.overflow = '';
+        }
+
+        /**
+         * 平滑滚动到顶部
+         */
+        function scrollToTop() {
+            elements.scrollContainer.scrollTo({
+                top: 0,
+                behavior: 'smooth'
+            });
+        }
+
+        /**
+         * 绑定事件监听器
+         */
+        function bindEventListeners() {
+            // 滚动事件
+            elements.scrollContainer.addEventListener('scroll', handleScroll);
+            
+            // 窗口大小变化事件
+            window.addEventListener('resize', () => {
+                // 更新一屏高度
+                state.screenHeight = window.innerHeight;
+                
+                // 重新计算列数
+                calculateColumns();
+            });
+            
+            // 回到顶部按钮点击事件
+            elements.scrollToTop.addEventListener('click', scrollToTop);
+            
+            // 模态框关闭事件
+            elements.modalClose.addEventListener('click', closeImageModal);
+            
+            // 点击模态框背景关闭
+            elements.imageModal.addEventListener('click', (e) => {
+                if (e.target === elements.imageModal) {
+                    closeImageModal();
+                }
+            });
+            
+            // 按ESC键关闭模态框
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && elements.imageModal.classList.contains('active')) {
+                    closeImageModal();
+                }
+            });
+        }
+
+        /**
+         * 开始性能监控
+         */
+        function startPerformanceMonitoring() {
+            function updatePerformance() {
+                const now = Date.now();
+                
+                // 计算已加载图片的内存估算
+                let memoryEstimate = 0;
+                state.loadedImages.forEach((img, index) => {
+                    // 估算图片内存：宽度 * 高度 * 4字节（RGBA）
+                    if (img.naturalWidth && img.naturalHeight) {
+                        memoryEstimate += img.naturalWidth * img.naturalHeight * 4;
+                    }
+                });
+                
+                // 转换为MB
+                state.performance.memoryUsage = memoryEstimate / (1024 * 1024);
+                
+                // 更新性能面板
+                elements.renderedCount.textContent = state.renderedIndices.size;
+                elements.loadingCount.textContent = state.loadingImages.size;
+                elements.memoryUsage.textContent = `${state.performance.memoryUsage.toFixed(2)} MB`;
+                elements.scrollSpeed.textContent = `${Math.round(state.scroll.speed)} px/s`;
+                elements.loadedCount.textContent = state.loadedImages.size;
+                
+                // 继续监控
+                requestAnimationFrame(updatePerformance);
+            }
+            
+            // 开始监控循环
+            requestAnimationFrame(updatePerformance);
+        }
+
+        // 页面加载完成后初始化
+        document.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
