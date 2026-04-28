@@ -84,14 +84,7 @@
             max-width: 1200px;
             margin: 20px auto;
             padding: 0 20px;
-        }
-
-        /* 滚动容器 */
-        .scroll-container {
-            position: relative;
-            overflow-y: auto;
-            overflow-x: hidden;
-            /* 我们将在 JS 中动态设置高度，这里先设置一个较大的占位高度 */
+            /* 确保容器有足够的高度来触发滚动 */
             min-height: 100vh;
         }
 
@@ -99,6 +92,7 @@
         .waterfall-content {
             position: relative;
             width: 100%;
+            /* 内容区域高度将通过JS动态设置 */
         }
 
         /* 图片项样式 */
@@ -380,12 +374,9 @@
 
     <!-- 瀑布流容器 -->
     <div class="waterfall-container">
-        <!-- 滚动容器 -->
-        <div class="scroll-container" id="scrollContainer">
-            <!-- 瀑布流内容区域 -->
-            <div class="waterfall-content" id="waterfallContent">
-                <!-- 图片项将通过 JavaScript 动态添加和移除 -->
-            </div>
+        <!-- 瀑布流内容区域 -->
+        <div class="waterfall-content" id="waterfallContent">
+            <!-- 图片项将通过 JavaScript 动态添加和移除 -->
         </div>
     </div>
 
@@ -505,7 +496,6 @@
 
         // DOM 元素引用
         const elements = {
-            scrollContainer: document.getElementById('scrollContainer'),
             waterfallContent: document.getElementById('waterfallContent'),
             loadingIndicator: document.getElementById('loadingIndicator'),
             loadingText: document.getElementById('loadingText'),
@@ -530,8 +520,8 @@
             // 计算一屏的高度
             state.screenHeight = window.innerHeight;
 
-            // 计算初始列数
-            calculateColumns();
+            // 计算初始列数并初始化列高度
+            calculateColumns(true);
 
             // 加载初始数据
             loadNextPage();
@@ -548,21 +538,25 @@
         /**
          * 计算列数
          * 根据容器宽度和最小列宽自动计算最优列数
+         * @param {boolean} isInitial - 是否为初始化调用
          */
-        function calculateColumns() {
+        function calculateColumns(isInitial = false) {
             const containerWidth = elements.waterfallContent.offsetWidth;
             // 计算可以容纳的列数
             const columns = Math.max(1, Math.floor((containerWidth + CONFIG.columnGap) / (CONFIG.minColumnWidth + CONFIG.columnGap)));
             
-            // 如果列数发生变化，需要重新计算布局
-            if (columns !== state.columns) {
+            // 如果是初始化调用或者列数发生变化，需要重新计算布局
+            if (isInitial || columns !== state.columns) {
                 state.columns = columns;
                 // 重置列高度
                 state.columnHeights = new Array(columns).fill(0);
-                // 重新计算所有图片的位置
-                recalculateAllImagePositions();
-                // 强制触发一次渲染更新
-                updateVisibleImages();
+                
+                // 如果不是初始化调用且有图片数据，重新计算所有图片的位置
+                if (!isInitial && state.images.length > 0) {
+                    recalculateAllImagePositions();
+                    // 强制触发一次渲染更新
+                    updateVisibleImages();
+                }
             }
         }
 
@@ -633,9 +627,23 @@
          * @returns {number} 单列宽度
          */
         function calculateColumnWidth() {
-            const containerWidth = elements.waterfallContent.offsetWidth;
+            let containerWidth = elements.waterfallContent.offsetWidth;
+            
+            // 如果容器宽度为0（可能在页面加载初期），使用父容器或窗口宽度作为后备
+            if (containerWidth <= 0) {
+                const parentElement = elements.waterfallContent.parentElement;
+                if (parentElement && parentElement.offsetWidth > 0) {
+                    containerWidth = parentElement.offsetWidth - 40; // 减去 padding
+                } else {
+                    containerWidth = Math.min(window.innerWidth - 40, 1200); // 使用窗口宽度作为后备
+                }
+            }
+            
             // 计算列宽度：(容器宽度 - (列数-1)*列间距) / 列数
-            return (containerWidth - (state.columns - 1) * CONFIG.columnGap) / state.columns;
+            const columnWidth = (containerWidth - (state.columns - 1) * CONFIG.columnGap) / state.columns;
+            
+            // 确保列宽不小于最小列宽
+            return Math.max(columnWidth, CONFIG.minColumnWidth);
         }
 
         /**
@@ -774,10 +782,58 @@
         }
 
         /**
+         * 获取当前滚动位置
+         * @returns {number} 滚动位置
+         */
+        function getScrollTop() {
+            return window.pageYOffset || document.documentElement.scrollTop || document.body.scrollTop || 0;
+        }
+
+        /**
+         * 获取视口高度
+         * @returns {number} 视口高度
+         */
+        function getViewportHeight() {
+            return window.innerHeight;
+        }
+
+        /**
+         * 获取文档总高度
+         * @returns {number} 文档总高度
+         */
+        function getDocumentHeight() {
+            return Math.max(
+                document.body.scrollHeight,
+                document.documentElement.scrollHeight,
+                document.body.offsetHeight,
+                document.documentElement.offsetHeight,
+                document.body.clientHeight,
+                document.documentElement.clientHeight
+            );
+        }
+
+        /**
+         * 获取元素相对于文档的顶部偏移量
+         * @param {HTMLElement} element - 目标元素
+         * @returns {number} 顶部偏移量
+         */
+        function getElementOffsetTop(element) {
+            let offsetTop = 0;
+            let currentElement = element;
+            
+            while (currentElement) {
+                offsetTop += currentElement.offsetTop;
+                currentElement = currentElement.offsetParent;
+            }
+            
+            return offsetTop;
+        }
+
+        /**
          * 处理滚动事件
          */
         function handleScroll() {
-            const currentScrollTop = elements.scrollContainer.scrollTop;
+            const currentScrollTop = getScrollTop();
             const currentTime = Date.now();
             
             // 计算滚动速度
@@ -811,7 +867,7 @@
          * 更新回到顶部按钮显示状态
          */
         function updateScrollToTopButton() {
-            const scrollTop = elements.scrollContainer.scrollTop;
+            const scrollTop = getScrollTop();
             const shouldShow = scrollTop > CONFIG.maxScreensBeforeScrollTop * state.screenHeight;
             
             if (shouldShow && !elements.scrollToTop.classList.contains('visible')) {
@@ -825,9 +881,9 @@
          * 检查是否需要加载更多数据
          */
         function checkLoadMore() {
-            const scrollTop = elements.scrollContainer.scrollTop;
-            const scrollHeight = elements.scrollContainer.scrollHeight;
-            const clientHeight = elements.scrollContainer.clientHeight;
+            const scrollTop = getScrollTop();
+            const scrollHeight = getDocumentHeight();
+            const clientHeight = getViewportHeight();
             
             // 当滚动到距离底部2屏时，开始加载下一页
             const triggerDistance = 2 * state.screenHeight;
@@ -842,8 +898,11 @@
          * 这是虚拟滚动的核心，只渲染可视区域内的图片
          */
         function updateVisibleImages() {
-            const scrollTop = elements.scrollContainer.scrollTop;
-            const viewportHeight = elements.scrollContainer.clientHeight;
+            const scrollTop = getScrollTop();
+            const viewportHeight = getViewportHeight();
+            
+            // 获取 waterfallContent 元素相对于文档的偏移量
+            const contentOffsetTop = getElementOffsetTop(elements.waterfallContent);
             
             // 计算缓冲区范围（上下各3屏）
             const bufferHeight = CONFIG.bufferScreens * state.screenHeight;
@@ -857,7 +916,8 @@
                 const imageData = state.images[i];
                 if (!imageData.position) continue;
                 
-                const imgTop = imageData.position.top;
+                // 计算图片相对于文档的实际位置
+                const imgTop = imageData.position.top + contentOffsetTop;
                 const imgBottom = imgTop + imageData.position.height;
                 
                 // 检查图片是否在可视范围内（包括缓冲区）
@@ -1015,8 +1075,11 @@
          * 只加载当前可视区域内的图片
          */
         function triggerLazyLoading() {
-            const scrollTop = elements.scrollContainer.scrollTop;
-            const viewportHeight = elements.scrollContainer.clientHeight;
+            const scrollTop = getScrollTop();
+            const viewportHeight = getViewportHeight();
+            
+            // 获取 waterfallContent 元素相对于文档的偏移量
+            const contentOffsetTop = getElementOffsetTop(elements.waterfallContent);
             
             // 只加载可视区域内的图片（不包括缓冲区，节省带宽）
             const visibleTop = scrollTop;
@@ -1026,7 +1089,8 @@
                 const imageData = state.images[i];
                 if (!imageData.position || imageData.isLoaded || state.loadingImages.has(i)) continue;
                 
-                const imgTop = imageData.position.top;
+                // 计算图片相对于文档的实际位置
+                const imgTop = imageData.position.top + contentOffsetTop;
                 const imgBottom = imgTop + imageData.position.height;
                 
                 // 检查图片是否在可视范围内
@@ -1169,7 +1233,7 @@
          * 平滑滚动到顶部
          */
         function scrollToTop() {
-            elements.scrollContainer.scrollTo({
+            window.scrollTo({
                 top: 0,
                 behavior: 'smooth'
             });
@@ -1180,7 +1244,7 @@
          */
         function bindEventListeners() {
             // 滚动事件
-            elements.scrollContainer.addEventListener('scroll', handleScroll);
+            window.addEventListener('scroll', handleScroll);
             
             // 窗口大小变化事件
             window.addEventListener('resize', () => {
