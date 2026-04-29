@@ -13,10 +13,7 @@
       ></div>
       
       <!-- 可视区域图片容器 -->
-      <div 
-        class="visible-container"
-        :style="{ transform: `translateY(${scrollTop}px)` }"
-      >
+      <div class="visible-container">
         <!-- 渲染可视区域内的图片 -->
         <div
           v-for="image in visibleImages"
